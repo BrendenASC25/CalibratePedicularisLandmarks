@@ -1,0 +1,307 @@
+#! /usr/bin/env python
+import numpy as np
+from find_bottom_points import find_side_intersection
+from phyloshape.shape import Shape
+from scipy.spatial import KDTree
+from scipy.optimize import minimize
+
+
+def approximate_zero(val):
+    return abs(val) < 1e-6
+
+
+def line_plane_intersection(plane_point, plane_normal, line_point1, line_point2):
+    # Calculate line direction
+    line_dir = line_point2 - line_point1
+    # Calculate intersection point
+    t = np.dot(plane_normal, (plane_point - line_point1)) / np.dot(plane_normal, line_dir)
+    intersection = line_point1 + t * line_dir
+    return intersection
+
+
+def triangle_plane_intersection(plane_points, triangle_points):
+    # calculate normal vector of plane
+    v1 = plane_points[1] - plane_points[0]
+    v2 = plane_points[2] - plane_points[0]
+    normal = np.cross(v1, v2)
+
+    # derive equation of plane
+    d = -np.dot(normal, plane_points[0])
+
+    # cache point-plane distance
+    dists = np.dot(normal, triangle_points.T) + d
+
+    # if the triangle was on the plane
+    if np.count_nonzero(approximate_zero(dists)) == 3:
+        return triangle_points.copy()
+    else:
+        # check if triangle edges intersect with plane
+        intersections = []
+        for i in range(3):
+            j = (i + 1) % 3
+            p1 = triangle_points[i]
+            p2 = triangle_points[j]
+            # if the first point is on the plane
+            if approximate_zero(dists[i]):
+                intersections.append(p1)
+            # if the other point is on the plane, add the next point in loop and skip intersection point calculation
+            if approximate_zero(dists[j]):
+                continue
+            else:
+                # check if two vertices are on opposite sides of the plane
+                if dists[i] * dists[j] < 0:
+                    # Calculate intersection point
+                    intersection = line_plane_intersection(plane_points[0], normal, p1, p2)
+                    intersections.append(intersection)
+    # TODO single vertex result should be ignored in the downstream calculation
+    return intersections
+
+
+def rotate_vectors(
+        vectors,
+        axes,
+        angles):
+    """
+    Parameters
+    ----------
+    vectors
+    axes
+        will be normalized in this function
+    angles
+
+    Returns
+    -------
+
+    """
+    # normalize
+    axes = axes / np.linalg.norm(axes, axis=1)[:, np.newaxis]
+    # prepare the rotation matrices
+    cos_s = np.cos(angles)
+    sin_s = np.sin(angles)
+    i_c = 1 - cos_s
+    a_x, a_y, a_z = axes.T
+    rotation_matrices = \
+        np.array([[a_x * a_x * i_c + cos_s,       a_x * a_y * i_c - a_z * sin_s, a_x * a_z * i_c + a_y * sin_s],
+                  [a_y * a_x * i_c + a_z * sin_s, a_y * a_y * i_c + cos_s,       a_y * a_z * i_c - a_x * sin_s],
+                  [a_z * a_x * i_c - a_y * sin_s, a_z * a_y * i_c + a_x * sin_s, a_z * a_z * i_c + cos_s      ]]).T
+
+    # Rotate the vectors
+    return np.einsum('ijk,ik->ij', rotation_matrices, vectors)
+
+
+# def find_side_angle_core_function(
+#         angles,
+#         top_points,
+#         bottom_points,
+#         shape: Shape):
+#     """The current implementation fixed the top and bottom points, but wiggle the right and left points,
+#     to minimize the
+#     a) sum of the neighboring differences between consecutive side points
+#
+#     Parameters
+#     ----------
+#     angles:
+#         shift from the forward direction [pi*1/3 ~ pi*2/3]
+#     top_points
+#     bottom_points
+#     shape
+#     neighbor_penalty_scale:
+#         the larger the more penalty on the neighboring difference. smooth the changes.
+#
+#     Returns
+#     -------
+#
+#     """
+#     len_groups = len(top_points)
+#     middle_points = (top_points + bottom_points) / 2.
+#     # the default direction was defined by the sequential points
+#     forward_direction = [middle_points[min(len_groups - 1, j + 1)] - middle_points[max(0, j - 1)]
+#                          for j in range(len_groups)]
+#     # axes for rotation
+#     axes = top_points - bottom_points
+#     # Rotate the vectors
+#     horizontal_vectors = rotate_vectors(forward_direction, axes, angles)
+#
+#     # build the KDtree
+#     height = np.linalg.norm(axes, axis=1)  # set the radii to be the height to expand the grap scope a little bit
+#     shape_kdtree = KDTree(shape.vertices.coords)
+#     local_idx = shape_kdtree.query_ball_point(middle_points, height * 2)
+#
+#     # find the intersections
+#     side_points_list = []
+#     for go_group in range(len_groups):
+#         local_piece = shape.grab_a_piece(local_idx[go_group])
+#         local_triangles = [local_piece.vertices.coords[face] for face in local_piece.faces.vertex_ids]
+#         try:
+#             side_points = find_side_intersection(middle_point=middle_points[go_group],
+#                                                  horizontal_vector=horizontal_vectors[go_group],
+#                                                  local_triangle_list=local_triangles,
+#                                                  top_point=top_points[go_group],
+#                                                  length_threshold=height[go_group],
+#                                                  auto_fill=True)
+#         except AssertionError as e:
+#             if "There must be" in str(e):
+#                 # TODO the local_piece may be too small sometimes
+#                 print("error in go_group" + str(go_group))
+#                 # return local_piece
+#                 raise e
+#             else:
+#                 raise e
+#         side_points_list.append(side_points)
+#
+#     neighbor_changes = compute_neighbor_changes(side_points_list)
+#
+#     return neighbor_changes
+
+
+def compute_neighbor_changes(side_points_list):
+    neighbor_changes = 0.
+    for go_group in range(1, len(side_points_list) - 1):
+        side_g1_1, side_g1_2 = side_points_list[go_group - 1]
+        side_g2_1, side_g2_2 = side_points_list[go_group]
+        side_g3_1, side_g3_2 = side_points_list[go_group + 1]
+        change_1 = np.linalg.norm(side_g3_1 - side_g2_1) - np.linalg.norm(side_g2_1 - side_g1_1)
+        change_2 = np.linalg.norm(side_g3_2 - side_g2_2) - np.linalg.norm(side_g2_2 - side_g1_2)
+        neighbor_changes += change_1 ** 2 + change_2 ** 2
+    return neighbor_changes
+
+
+def find_side_angle_core_function(
+        angles,
+        forward_direction,
+        axes,
+        triangles_groups,
+        middle_points,
+        top_points,
+        height,
+        neighbor_penalty_scale: float = 0.1):
+    """The current implementation fixed the top and bottom points, but wiggle the right and left points,
+    to minimize the
+    a) wide of the cross section, and
+    b) sum of the neighboring differences between consecutive side points
+
+    Parameters
+    ----------
+    angles:
+        shift from the forward direction [pi*1/3 ~ pi*2/3]
+    top_points
+    neighbor_penalty_scale:
+        the larger the more penalty on the neighboring difference. smooth the changes.
+    # strategy:
+    #     1. two ends of a, then minimize b only
+    #     2. a + b (two much computational burden)
+
+    Returns
+    -------
+
+    """
+    len_groups = len(top_points)
+    # Rotate the vectors
+    horizontal_vectors = rotate_vectors(forward_direction, axes, angles)
+
+    # find the intersections
+    sum_len = 0.
+    side_points_list = []
+    for go_group in range(len_groups):
+        local_triangles = triangles_groups[go_group]
+        try:
+            side_points = find_side_intersection(middle_point=middle_points[go_group],
+                                                 horizontal_vector=horizontal_vectors[go_group],
+                                                 local_triangle_list=local_triangles,
+                                                 top_point=top_points[go_group],
+                                                 length_threshold=height[go_group],
+                                                 auto_fill=True)
+        except AssertionError as e:
+            if "There must be" in str(e):
+                # TODO the local_piece may be too small sometimes
+                print("error in go_group" + str(go_group))
+                # return local_piece
+                raise e
+            else:
+                raise e
+        sum_len += np.linalg.norm(side_points[0] - side_points[1])
+        side_points_list.append(side_points)
+
+    neighbor_changes = compute_neighbor_changes(side_points_list)
+
+    return sum_len + neighbor_penalty_scale * neighbor_changes
+
+
+def get_beak_points(
+        top_points,
+        bottom_points,
+        shape: Shape,
+        neighbor_penalty_scale: int = 0.1):
+    """
+
+    Parameters
+    ----------
+    top_points
+    bottom_points
+    shape
+    neighbor_penalty_scale:
+        the larger the more penalty on the neighboring difference. smooth the changes.
+
+    Returns
+    -------
+    """
+    len_groups = len(top_points)
+    assert len(top_points) == len(bottom_points)
+    initial_angles = np.ones(len_groups) * np.pi / 2
+    bounds = [(np.pi*1/3, np.pi*2/3)] * len_groups
+
+    middle_points = (top_points + bottom_points) / 2.
+    # the default direction was defined by the sequential points
+    forward_direction = [middle_points[min(len_groups - 1, j + 1)] - middle_points[max(0, j - 1)]
+                         for j in range(len_groups)]
+    # axes for rotation
+    axes = top_points - bottom_points
+    # build the KDtree
+    height = np.linalg.norm(axes, axis=1)  # set the radii to be the height to expand the grap scope a little bit
+    shape_kdtree = KDTree(shape.vertices.coords)
+    local_idx = shape_kdtree.query_ball_point(middle_points, height * 2)
+    local_triangles_groups = []
+    for go_group in range(len_groups):
+        local_piece = shape.grab_a_piece(local_idx[go_group])
+        local_triangles = [local_piece.vertices.coords[face] for face in local_piece.faces.vertex_ids]
+        local_triangles_groups.append(local_triangles)
+
+    result = minimize(find_side_angle_core_function, initial_angles,
+                      bounds=bounds,
+                      args=(forward_direction,
+                            axes,
+                            local_triangles_groups,
+                            middle_points,
+                            top_points,
+                            height,
+                            neighbor_penalty_scale))
+    # Print the result
+    return result
+
+
+def test_triangle_plane_intersection():
+    # plane_points = np.array([(x0, y0, z0), (x1, y1, z1), (x2, y2, z2)])
+    plane_points = np.array([(4, 0, 0), (0, 4, 0), (0, 0, 1)], dtype=np.float64)
+    # triangle_points = np.array([(x3, y3, z3), (x4, y4, z4), (x5, y5, z5)])
+    triangle_points1 = np.array([(4, 0, 1), (4, 0, -1), (0, 0, 0)], dtype=np.float64)
+    triangle_points2 = np.array([(4, 0, 0), (0, 3, 0), (0, 0, 2)], dtype=np.float64)
+    triangle_points3 = np.array([(4, 0, 0), (0, 3, 0), (0, 0, -4)], dtype=np.float64)
+    triangle_points4 = np.array([(3, 0, 0), (0, 3, 0), (0, 0, -4)], dtype=np.float64)
+
+    # normal intersection case
+    intersections1 = triangle_plane_intersection(plane_points, triangle_points1)
+    assert intersections1 == [np.array([4., 0., 0.]), np.array([2., 0., 0.5])]
+
+    # one point is on the plane, the opposite edge intersects the plane
+    intersections2 = triangle_plane_intersection(plane_points, triangle_points2)
+    assert intersections2 == [np.array([4., 0., 0.]), np.array([0., 2.4, 0.4])]
+
+    # only one point is on the plane, no other intersections
+    intersections3 = triangle_plane_intersection(plane_points, triangle_points3)
+    assert intersections3 == [np.array([4., 0., 0.])]
+
+    # no intersection
+    intersections4 = triangle_plane_intersection(plane_points, triangle_points4)
+    assert intersections4 == []
+
+
