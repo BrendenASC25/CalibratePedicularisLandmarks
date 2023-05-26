@@ -2,6 +2,9 @@ from sympy import Point3D, Line3D
 from phyloshape.utils.src.vertices_manipulator import unscaled_procrustes
 from phyloshape.utils.src.color_manipulator import rgb_to_hex
 from typing import Union
+import pandas as pd
+from copy import deepcopy
+from splines import KochanekBartels
 
 
 def find_middle_line_sp(point_a, point_l1, point_l2):
@@ -331,6 +334,74 @@ def find_side_intersection(
             "top_point: {}\n" \
             "middle_point: {}".format(inters_1, inters_2, intersections, top_point, middle_point)
     return inters_1, inters_2
+
+
+def find_new_top_bottom_points(shape, shape_kdtree, manual_lm_beak):
+    # from scipy.spatial import KDTree
+    # shape_kdtree = KDTree(crano.vertices.coords)
+
+    simple_middle = []
+
+    group_ids = manual_lm_beak["Group_ID"].unique()
+    new_top_bottom = pd.DataFrame(columns=['Group_ID', 'Location', 'Type', 'X', 'Y', 'Z'])
+    for group_id in group_ids:
+        group_info = manual_lm_beak[manual_lm_beak["Group_ID"] == group_id]
+        if len(group_info) == 2:
+            new_top_bottom = pd.concat([new_top_bottom, group_info])
+        else:
+            top_pt, left_pt, right_pt = np.array([]), np.array([]), np.array([])
+            for idx, row in group_info.iterrows():
+                if row["Type"].endswith("top"):
+                    top_pt = np.array(row.iloc[3:6], dtype=np.float64)
+                    # record the top
+                    new_top_bottom.loc[len(new_top_bottom)] = row
+                elif row["Type"].endswith("left"):
+                    left_pt = np.array(row.iloc[3:6], dtype=np.float64)
+                elif row["Type"].endswith("right"):
+                    right_pt = np.array(row.iloc[3:6], dtype=np.float64)
+            # record for comparison
+            simple_middle.append((left_pt + right_pt) / 2.)
+            # looking for the bottom point
+            # get a piece of crano
+            left_middle = (top_pt + left_pt) / 2.
+            right_middle = (top_pt + right_pt) / 2.
+            left_dm = sum((top_pt - left_pt) ** 2) ** 0.5
+            right_dm = sum((top_pt - right_pt) ** 2) ** 0.5
+            left_idx = shape_kdtree.query_ball_point(left_middle, left_dm)
+            right_idx = shape_kdtree.query_ball_point(right_middle, right_dm)
+            local_idx = list(set(left_idx) | set(right_idx))
+            local_piece = shape.grab_a_piece(local_idx)
+            # find the bottom
+            triangles = [local_piece.vertices.coords[face] for face in local_piece.faces.vertex_ids]
+            bottom_pt = find_bottom_point(top_pt, left_pt, right_pt, triangles)
+            #
+            duplicate_last = deepcopy(new_top_bottom.iloc[-1])
+            duplicate_last["Type"] = "secondary_auxiliary_landmark_bottom"
+            duplicate_last.iloc[3:6] = bottom_pt
+            new_top_bottom.loc[len(new_top_bottom)] = duplicate_last
+    return new_top_bottom
+
+
+def gen_spline_points(top_bottom_df: pd.DataFrame) -> (ArrayLike, ArrayLike):
+    #
+    top_rows = top_bottom_df[top_bottom_df["Type"].str.endswith("_top")]
+    top_points = np.array(top_rows.iloc[:, 3:6], dtype=np.float64)
+    top_spline = KochanekBartels(top_points)
+    top_steps = np.linspace(0, top_spline.grid[-1], 30)
+    top_spline_points = np.array([top_spline.evaluate(_st) for _st in top_steps])
+    # plot_crano += k3d.points(top_spline_points, point_size=0.001)
+    # plot_crano += k3d.line(top_spline_points, width=0.001)
+    # plot_crano
+    #
+    bottom_rows = top_bottom_df[top_bottom_df["Type"].str.endswith("_bottom")]
+    bottom_points = np.array(bottom_rows.iloc[:, 3:6], dtype=np.float64)
+    bottom_spline = KochanekBartels(bottom_points)
+    bottom_steps = np.linspace(0, bottom_spline.grid[-1], 30)
+    bottom_spline_points = np.array([bottom_spline.evaluate(_st) for _st in bottom_steps])
+    # plot_crano += k3d.points(bottom_spline_points, point_size=0.001)
+    # plot_crano += k3d.line(bottom_spline_points, width=0.001)
+    # plot_crano
+    return top_spline_points, bottom_spline_points
 
 
 def test():

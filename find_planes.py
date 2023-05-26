@@ -1,9 +1,10 @@
 #! /usr/bin/env python
 import numpy as np
-from find_bottom_points import find_side_intersection
+from find_bottom_points import *
 from phyloshape.shape import Shape
 from scipy.spatial import KDTree
 from scipy.optimize import minimize
+import pandas as pd
 
 
 def approximate_zero(val):
@@ -166,72 +167,74 @@ def compute_neighbor_changes(side_points_list):
     return neighbor_changes
 
 
-def find_side_angle_core_function(
-        angles,
-        forward_direction,
-        axes,
-        triangles_groups,
-        middle_points,
-        top_points,
-        height,
-        neighbor_penalty_scale: float = 0.1):
-    """The current implementation fixed the top and bottom points, but wiggle the right and left points,
-    to minimize the
-    a) wide of the cross section, and
-    b) sum of the neighboring differences between consecutive side points
+# def find_side_angle_core_function(
+#         angles,
+#         forward_direction,
+#         axes,
+#         triangles_groups,
+#         middle_points,
+#         top_points,
+#         height,
+#         neighbor_penalty_scale: float = 0.1):
+#     """The current implementation fixed the top and bottom points, but wiggle the right and left points,
+#     to minimize the
+#     a) wide of the cross section, and
+#     b) sum of the neighboring differences between consecutive side points
+#
+#     Parameters
+#     ----------
+#     angles:
+#         shift from the forward direction [pi*1/3 ~ pi*2/3]
+#     top_points
+#     neighbor_penalty_scale:
+#         the larger the more penalty on the neighboring difference. smooth the changes.
+#     # strategy:
+#     #     1. two ends of a, then minimize b only
+#     #     2. a + b (two much computational burden)
+#
+#     Returns
+#     -------
+#
+#     """
+#     len_groups = len(top_points)
+#     # Rotate the vectors
+#     horizontal_vectors = rotate_vectors(forward_direction, axes, angles)
+#
+#     # find the intersections
+#     sum_len = 0.
+#     side_points_list = []
+#     for go_group in range(len_groups):
+#         local_triangles = triangles_groups[go_group]
+#         try:
+#             side_points = find_side_intersection(middle_point=middle_points[go_group],
+#                                                  horizontal_vector=horizontal_vectors[go_group],
+#                                                  local_triangle_list=local_triangles,
+#                                                  top_point=top_points[go_group],
+#                                                  length_threshold=height[go_group],
+#                                                  auto_fill=True)
+#         except AssertionError as e:
+#             if "There must be" in str(e):
+#                 # TODO the local_piece may be too small sometimes
+#                 print("error in go_group" + str(go_group))
+#                 # return local_piece
+#                 raise e
+#             else:
+#                 raise e
+#         sum_len += np.linalg.norm(side_points[0] - side_points[1])
+#         side_points_list.append(side_points)
+#
+#     neighbor_changes = compute_neighbor_changes(side_points_list)
+#
+#     return sum_len + neighbor_penalty_scale * neighbor_changes
 
-    Parameters
-    ----------
-    angles:
-        shift from the forward direction [pi*1/3 ~ pi*2/3]
-    top_points
-    neighbor_penalty_scale:
-        the larger the more penalty on the neighboring difference. smooth the changes.
-    # strategy:
-    #     1. two ends of a, then minimize b only
-    #     2. a + b (two much computational burden)
 
-    Returns
-    -------
-
-    """
-    len_groups = len(top_points)
-    # Rotate the vectors
-    horizontal_vectors = rotate_vectors(forward_direction, axes, angles)
-
-    # find the intersections
-    sum_len = 0.
-    side_points_list = []
-    for go_group in range(len_groups):
-        local_triangles = triangles_groups[go_group]
-        try:
-            side_points = find_side_intersection(middle_point=middle_points[go_group],
-                                                 horizontal_vector=horizontal_vectors[go_group],
-                                                 local_triangle_list=local_triangles,
-                                                 top_point=top_points[go_group],
-                                                 length_threshold=height[go_group],
-                                                 auto_fill=True)
-        except AssertionError as e:
-            if "There must be" in str(e):
-                # TODO the local_piece may be too small sometimes
-                print("error in go_group" + str(go_group))
-                # return local_piece
-                raise e
-            else:
-                raise e
-        sum_len += np.linalg.norm(side_points[0] - side_points[1])
-        side_points_list.append(side_points)
-
-    neighbor_changes = compute_neighbor_changes(side_points_list)
-
-    return sum_len + neighbor_penalty_scale * neighbor_changes
-
-
-def get_beak_points(
+def get_side_points(
         top_points,
         bottom_points,
         shape: Shape,
-        neighbor_penalty_scale: int = 0.1):
+        shape_kdtree,
+        # neighbor_penalty_scale: int = 0.1
+) -> (ArrayLike, ArrayLike):
     """
 
     Parameters
@@ -239,8 +242,9 @@ def get_beak_points(
     top_points
     bottom_points
     shape
-    neighbor_penalty_scale:
-        the larger the more penalty on the neighboring difference. smooth the changes.
+    shape_kdtree
+    # neighbor_penalty_scale:
+    #     the larger the more penalty on the neighboring difference. smooth the changes.
 
     Returns
     -------
@@ -258,25 +262,70 @@ def get_beak_points(
     axes = top_points - bottom_points
     # build the KDtree
     height = np.linalg.norm(axes, axis=1)  # set the radii to be the height to expand the grap scope a little bit
-    shape_kdtree = KDTree(shape.vertices.coords)
+    # shape_kdtree = KDTree(shape.vertices.coords)
     local_idx = shape_kdtree.query_ball_point(middle_points, height * 2)
+    # TODO can be further optimized by only including the potential triangles
     local_triangles_groups = []
     for go_group in range(len_groups):
         local_piece = shape.grab_a_piece(local_idx[go_group])
         local_triangles = [local_piece.vertices.coords[face] for face in local_piece.faces.vertex_ids]
         local_triangles_groups.append(local_triangles)
 
-    result = minimize(find_side_angle_core_function, initial_angles,
-                      bounds=bounds,
-                      args=(forward_direction,
-                            axes,
-                            local_triangles_groups,
-                            middle_points,
-                            top_points,
-                            height,
-                            neighbor_penalty_scale))
+    # disabled due to computational intensive
+    # result = minimize(find_side_angle_core_function, initial_angles,
+    #                   bounds=bounds,
+    #                   args=(forward_direction,
+    #                         axes,
+    #                         local_triangles_groups,
+    #                         middle_points,
+    #                         top_points,
+    #                         height,
+    #                         neighbor_penalty_scale))
+
+    # scipy optimizer never finish, use theta=1/2*pi instead
+    side_points_list = []
+    for go_group in range(len_groups):
+        local_triangles = local_triangles_groups[go_group]
+        try:
+            horizontal_vectors = rotate_vectors(forward_direction, axes, initial_angles[go_group])
+            side_points = find_side_intersection(middle_point=middle_points[go_group],
+                                                 horizontal_vector=horizontal_vectors[go_group],
+                                                 local_triangle_list=local_triangles,
+                                                 top_point=top_points[go_group],
+                                                 length_threshold=height[go_group],
+                                                 auto_fill=True)
+        except AssertionError as e:
+            if "There must be" in str(e):
+                # TODO the local_piece may be too small sometimes
+                print("error in go_group" + str(go_group))
+                # return local_piece
+                raise e
+            else:
+                raise e
+        side_points_list.append(side_points)
     # Print the result
-    return result
+    return np.array([side_[0] for side_ in side_points_list]), \
+        np.array([side_[1] for side_ in side_points_list])
+
+
+def get_beak_points(
+        manual_landmarks_df: pd.DataFrame,
+        shape,
+        shape_kdtree
+):
+    manual_landmarks_beak_df = manual_landmarks_df[manual_landmarks_df["Location"] == "beak"]
+    new_tb_df = find_new_top_bottom_points(
+        shape=shape,
+        shape_kdtree=shape_kdtree,
+        manual_lm_beak=manual_landmarks_beak_df)
+    top_points, bottom_points = gen_spline_points(
+        top_bottom_df=new_tb_df)
+    side_1_points, side_2_points = get_side_points(
+        top_points=top_points,
+        bottom_points=bottom_points,
+        shape=shape,
+        shape_kdtree=shape_kdtree)
+    return top_points, bottom_points, side_1_points, side_2_points
 
 
 def test_triangle_plane_intersection():
