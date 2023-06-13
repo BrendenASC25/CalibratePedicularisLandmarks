@@ -5,6 +5,7 @@ from phyloshape.shape import Shape
 from scipy.spatial import KDTree
 from scipy.optimize import minimize
 import pandas as pd
+from splines import Natural
 
 
 def approximate_zero(val):
@@ -22,9 +23,7 @@ def line_plane_intersection(plane_point, plane_normal, line_point1, line_point2)
 
 def triangle_plane_intersection(plane_points, triangle_points):
     # calculate normal vector of plane
-    v1 = plane_points[1] - plane_points[0]
-    v2 = plane_points[2] - plane_points[0]
-    normal = np.cross(v1, v2)
+    normal = plane_norm_vector(plane_points=plane_points)
 
     # derive equation of plane
     d = -np.dot(normal, plane_points[0])
@@ -227,6 +226,11 @@ def compute_neighbor_changes(side_points_list):
 #
 #     return sum_len + neighbor_penalty_scale * neighbor_changes
 
+def get_local_triangles(shape, local_vs, ):
+    local_piece = shape.grab_a_piece(local_vs)
+    local_triangles = [local_piece.vertices.coords[face] for face in local_piece.faces.vertex_ids]
+    return local_triangles
+
 
 def get_side_points(
         top_points,
@@ -267,9 +271,10 @@ def get_side_points(
     # TODO can be further optimized by only including the potential triangles
     local_triangles_groups = []
     for go_group in range(len_groups):
-        local_piece = shape.grab_a_piece(local_idx[go_group])
-        local_triangles = [local_piece.vertices.coords[face] for face in local_piece.faces.vertex_ids]
-        local_triangles_groups.append(local_triangles)
+        local_triangles_groups.append(get_local_triangles(shape=shape, local_vs=local_idx[go_group]))
+        # local_piece = shape.grab_a_piece(local_idx[go_group])
+        # local_triangles = [local_piece.vertices.coords[face] for face in local_piece.faces.vertex_ids]
+        # local_triangles_groups.append(local_triangles)
 
     # disabled due to computational intensive
     # result = minimize(find_side_angle_core_function, initial_angles,
@@ -308,24 +313,156 @@ def get_side_points(
         np.array([side_[1] for side_ in side_points_list])
 
 
+def gen_points_in_perimeter(
+        top_points,
+        bottom_points,
+        side_1_points,
+        side_2_points,
+        shape=None,
+        n_steps: int = 20,
+):
+    new_points = []
+    steps = np.linspace(0, 4, n_steps)
+    for points_group in np.stack([top_points, side_1_points, bottom_points, side_2_points], axis=1):
+        natural_curve = Natural(points_group, endconditions="closed")
+        # TODO: use the interception with triangles, curve
+        middle_point = np.average(points_group, axis=0)
+        new_points.append(np.array([natural_curve.evaluate(_st) for _st in steps]))
+    return new_points
+
+
 def get_beak_points(
         manual_landmarks_df: pd.DataFrame,
         shape,
-        shape_kdtree
+        shape_kdtree,
+        num_points: int = 30
 ):
+    """
+    Parameters
+    ----------
+    manual_landmarks_df
+    shape
+    shape_kdtree
+    num_points
+        number of points per ray
+
+    Returns
+    -------
+
+    """
     manual_landmarks_beak_df = manual_landmarks_df[manual_landmarks_df["Location"] == "beak"]
     new_tb_df = find_new_top_bottom_points(
         shape=shape,
         shape_kdtree=shape_kdtree,
         manual_lm_beak=manual_landmarks_beak_df)
     top_points, bottom_points = gen_spline_points(
-        top_bottom_df=new_tb_df)
+        here_df=new_tb_df,
+        num_points=num_points)
     side_1_points, side_2_points = get_side_points(
         top_points=top_points,
         bottom_points=bottom_points,
         shape=shape,
         shape_kdtree=shape_kdtree)
     return top_points, bottom_points, side_1_points, side_2_points
+
+
+from scipy.interpolate import splprep, splev, BSpline
+
+
+def smooth_points_using_scipy(in_values: ArrayLike):
+    # use scipy.interpolate here; TODO, uniform the dependencies later
+    tck, u = splprep(in_values.T, s=int(len(in_values) / 2))  # Generate function out of provided points, default k = 3
+    return np.array(splev(u, tck)).T  # Creating spline points
+
+
+def get_galea_points(
+        manual_landmarks_df: pd.DataFrame,
+        shape,
+        shape_kdtree,
+        num_ray_points: int = 30,
+        num_fan_points: int = 15):
+    new_tb_df = manual_landmarks_df[manual_landmarks_df["Location"] == "galea"]
+    # new_tb_df = find_new_top_sides_points(manual_lm_galea=manual_landmarks_galea_df)
+    top_points, right_points, left_points = gen_spline_points(
+        here_df=new_tb_df,
+        keys=["_top", "_right", "_left"],
+        num_points=num_ray_points)
+    # TODO: sample more densely
+    # TODO: add angle to capture mesh info
+    measure_pos = 1./4.5
+    directions = []
+    intermediate_points = []
+    for go_g, (right_p, top_p, left_p) in enumerate(zip(right_points, top_points, left_points)):
+        directions.append(left_p - right_p)
+        # quarter
+        intermediate_points.append((1 - measure_pos) * top_p + measure_pos * (right_p + left_p) / 2)
+    # smooth the directions  # and intermediate_points
+    # print("old directions:", np.array(directions))
+    directions = smooth_points_using_scipy(np.array(directions))
+    # print("new directions:", directions)
+    # print("old quarters:", np.array(intermediate_points))
+    # intermediate_points = smooth_points_using_scipy(np.array(intermediate_points))
+    # print("new intermediates:", intermediate_points)
+    ##
+    new_points = []
+    for go_g, (right_p, top_p, left_p) in enumerate(zip(right_points, top_points, left_points)):
+        radius = (np.linalg.norm(top_p - right_p) + np.linalg.norm(top_p - left_p)) / 2
+        triangles = get_local_triangles(shape=shape, local_vs=shape_kdtree.query_ball_point(top_p, radius))
+        try:
+            side_points = find_side_intersection(middle_point=intermediate_points[go_g],
+                                                 horizontal_vector=directions[go_g],
+                                                 local_triangle_list=triangles,
+                                                 top_point=top_p,
+                                                 length_threshold=radius / 1.5,
+                                                 auto_fill=True)
+        except AssertionError as e:
+            if "There must be" in str(e):
+                # TODO the local_piece may be too small sometimes
+                print("error in go_group" + str(go_g))
+                # return local_piece
+                raise e
+            else:
+                raise e
+        point_group = left_p, side_points[0], top_p, side_points[1], right_p
+        new_points.extend(natural_resample(point_group, num_points=num_fan_points))
+    # return top_points, right_points, left_points
+    return new_points
+
+
+# def adjust_to_mesh(
+#         start_points,
+#         angles, shape,
+#         shape_kdtree,
+#         radias):
+#     # TODO
+#     pass
+
+
+def get_lobe_points(
+        manual_landmarks_df: pd.DataFrame,
+        shape,
+        shape_kdtree,
+        num_ray_points: int = 20,
+        num_fan_points: int = 30):
+    lobe_points = []
+    lobe_angles = []
+    for lobe_part in {"left", "mid", "right"}:
+        new_tb_df = manual_landmarks_df[manual_landmarks_df["Location"] == "{}_lobe".format(lobe_part)]
+        ray_point_groups, ray_angle_groups = gen_lobe_points_and_perpendiculars(
+            shape=shape, shape_kdtree=shape_kdtree, here_df=new_tb_df, num_points=num_ray_points)
+        # test_rays = [[[1, "angle1"], [2, "angle2"], [3, "angle3"]],
+        #              [[4, "angle4"], [5, "angle5"], [6, "angle6"]],
+        #              [[7, "angle7"], [8, "angle8"], [9, "angle9"]],
+        #              [[10, "angle10"], [11, "angle11"], [12, "angle12"]]]
+        for contour_points, contour_angles in zip(zip(*ray_point_groups), zip(*ray_angle_groups)):
+            c_points = natural_resample(contour_points, num_points=num_fan_points)
+            c_angles = natural_resample(contour_angles, num_points=num_fan_points)
+            lobe_points.extend(c_points)
+            lobe_angles.extend(c_angles)
+            # adjust_to_mesh()
+        # TODO use angles to capture model detailed contours;
+        #  current implementation only use the information of manual landmarks
+    return lobe_points, lobe_angles
 
 
 def test_triangle_plane_intersection():
