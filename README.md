@@ -1,5 +1,6 @@
 # CalibratePedicularisLandmarks
 
+See LANDMARKS.md for manual placement of landmarks
 
 ## Installation Instructions
 ```
