@@ -10,3 +10,4 @@ mamba install jupyterlab
 pip install -e path-to-phyloshape
 pip install splines sympy k3d
 ```
+

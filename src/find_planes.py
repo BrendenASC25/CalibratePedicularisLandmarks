@@ -490,4 +490,32 @@ def test_triangle_plane_intersection():
     intersections4 = triangle_plane_intersection(plane_points, triangle_points4)
     assert intersections4 == []
 
+#Generates semi-landmarks around the tube area based on manual landmarks 
+def get_tube_points(
+        manual_landmarks_df: pd.DataFrame,
+        shape,
+        shape_kdtree,
+        num_points: int = 30
+):
 
+#Tube landmarks from the CSV
+    manual_landmarks_tube_df = manual_landmarks_df[manual_landmarks_df["Location"] == "tube"] 
+    new_tb_df = find_new_top_bottom_points(
+        shape=shape,
+        shape_kdtree=shape_kdtree,
+        manual_lm_beak=manual_landmarks_tube_df)
+    
+    #Using the new top and bottom points to generate semi-landmarks
+    top_points, bottom_points = gen_spline_points(
+        here_df=manual_landmarks_tube_df,
+        num_points=num_points)
+    
+    #Find side point, casts lines perpendicular        
+    side_1_points, side_2_points = get_side_points(
+        top_points=top_points,
+        bottom_points=bottom_points,
+        shape=shape,
+        shape_kdtree=shape_kdtree)
+    
+    #Return the points in the order: top, bottom, side 1, side 2
+    return top_points, bottom_points, side_1_points, side_2_points
